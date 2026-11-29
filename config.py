@@ -27,8 +27,23 @@ def _seed_session() -> None:
     """
     import shutil
 
+    import sqlite3
+
     target = BASE_DIR / f"{SESSION_NAME}.session"
-    if target.exists():
+
+    def authorized(path: Path) -> bool:
+        try:
+            con = sqlite3.connect(str(path))
+            try:
+                row = con.execute("SELECT user_id FROM sessions").fetchone()
+            finally:
+                con.close()
+            return bool(row and row[0])
+        except Exception:
+            return False
+
+    # A failed earlier start leaves an empty, unauthorized file; replace it.
+    if target.exists() and authorized(target):
         return
     here = Path(__file__).resolve().parent
     for src in (
@@ -37,7 +52,7 @@ def _seed_session() -> None:
         here / "pyrogram_session.session",
         here / "data" / "pyrogram_session.session",
     ):
-        if src.exists():
+        if src.exists() and authorized(src):
             BASE_DIR.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, target)
             return
