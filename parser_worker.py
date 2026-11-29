@@ -148,6 +148,14 @@ async def _extract_user_gifts_info(app: Client, user, only_unique_nft: bool) -> 
     }
 
 
+def _matches_gift_count_filter(gifts_count: int, min_nft_gifts: int) -> bool:
+    if gifts_count <= 0:
+        return False
+    if min_nft_gifts <= 1:
+        return True
+    return gifts_count >= min_nft_gifts
+
+
 def _should_skip_user(user) -> bool:
     if user is None or getattr(user, "id", None) is None:
         return True
@@ -161,9 +169,12 @@ async def run_parser_task(
     max_users: int,
     max_candidates_scan: int,
     only_unique_nft: bool,
+    min_nft_gifts: int = 0,
     cancel_event: asyncio.Event | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> dict:
+    min_nft_gifts = max(0, int(min_nft_gifts or 0))
+
     async with SESSION_LOCK:
         collected: list[dict] = []
         seen_ids: set[int] = set()
@@ -240,12 +251,12 @@ async def run_parser_task(
                         print(f"[GIFT_ERR user={user.id} @{user.username}]: {err!r}")
                     return
 
-                if info["gifts_count"] > 0:
+                if _matches_gift_count_filter(info["gifts_count"], min_nft_gifts):
                     collected.append(info)
                     print(
                         f"[FOUND {len(collected)}/{max_users}] "
                         f"user_id={info['user_id']} (@{info['username']}) "
-                        f"подарков={info['gifts_count']} (проверено {checked_count})"
+                        f"подарков={info['gifts_count']} (мин={min_nft_gifts}, проверено {checked_count})"
                     )
                     if on_progress is not None:
                         await on_progress(
@@ -302,7 +313,7 @@ async def run_parser_task(
         print(
             f"[DONE] Участников: {members_read}, сообщений: {messages_read}, "
             f"проверено: {checked_count}, ошибок_подарков: {gift_errors}, "
-            f"найдено: {len(collected)}, остановлено: {stopped_by_user}"
+            f"найдено: {len(collected)}, мин_подарков: {min_nft_gifts}, остановлено: {stopped_by_user}"
         )
         return {
             "users": collected,
