@@ -18,3 +18,29 @@ ADMIN_IDS = {
 HISTORY_LIMIT = int(os.getenv("HISTORY_LIMIT", "500"))
 REQUEST_DELAY_SEC = float(os.getenv("REQUEST_DELAY_SEC", "0.2"))
 MAX_USER_LIMIT_PER_RUN = int(os.getenv("MAX_USER_LIMIT_PER_RUN", "100"))
+
+def _seed_session() -> None:
+    """Copy the bundled session into the volume if it has none yet.
+
+    On Railway /data is the mounted volume, not the repo's ./data folder,
+    so a session committed to the repo is invisible to Pyrogram.
+    """
+    import shutil
+
+    target = BASE_DIR / f"{SESSION_NAME}.session"
+    if target.exists():
+        return
+    here = Path(__file__).resolve().parent
+    for src in (
+        here / f"{SESSION_NAME}.session",
+        here / "data" / f"{SESSION_NAME}.session",
+        here / "pyrogram_session.session",
+        here / "data" / "pyrogram_session.session",
+    ):
+        if src.exists():
+            BASE_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, target)
+            return
+
+
+_seed_session()
