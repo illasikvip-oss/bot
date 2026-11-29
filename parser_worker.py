@@ -46,10 +46,6 @@ def normalize_chat_input(raw_chat: str) -> str | int:
 
 
 async def validate_target_chat(raw_chat: str) -> tuple[bool, str | int, str]:
-    """
-    Проверяет корректность и существование чата до запуска парсинга.
-    Возвращает: (ok, normalized_chat, user_friendly_message)
-    """
     cleaned = (raw_chat or "").strip()
     if not cleaned:
         return False, "", "Укажите @username, ссылку t.me/... или числовой ID чата."
@@ -148,12 +144,18 @@ async def _extract_user_gifts_info(app: Client, user, only_unique_nft: bool) -> 
     }
 
 
-def _matches_gift_count_filter(gifts_count: int, min_nft_gifts: int) -> bool:
+def _matches_gift_count_filter(
+    gifts_count: int,
+    min_gifts: int = 1,
+    max_gifts: int | None = None,
+) -> bool:
     if gifts_count <= 0:
         return False
-    if min_nft_gifts <= 1:
-        return True
-    return gifts_count >= min_nft_gifts
+    if min_gifts > 1 and gifts_count < min_gifts:
+        return False
+    if max_gifts is not None and gifts_count > max_gifts:
+        return False
+    return True
 
 
 def _should_skip_user(user) -> bool:
@@ -169,11 +171,13 @@ async def run_parser_task(
     max_users: int,
     max_candidates_scan: int,
     only_unique_nft: bool,
-    min_nft_gifts: int = 0,
+    min_gifts: int = 1,
+    max_gifts: int | None = None,
     cancel_event: asyncio.Event | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> dict:
-    min_nft_gifts = max(0, int(min_nft_gifts or 0))
+    min_gifts = max(1, int(min_gifts or 1))
+    max_gifts = int(max_gifts) if max_gifts is not None else None
 
     async with SESSION_LOCK:
         collected: list[dict] = []
@@ -251,12 +255,16 @@ async def run_parser_task(
                         print(f"[GIFT_ERR user={user.id} @{user.username}]: {err!r}")
                     return
 
-                if _matches_gift_count_filter(info["gifts_count"], min_nft_gifts):
+                if _matches_gift_count_filter(
+                    info["gifts_count"],
+                    min_gifts=min_gifts,
+                    max_gifts=max_gifts,
+                ):
                     collected.append(info)
                     print(
                         f"[FOUND {len(collected)}/{max_users}] "
                         f"user_id={info['user_id']} (@{info['username']}) "
-                        f"подарков={info['gifts_count']} (мин={min_nft_gifts}, проверено {checked_count})"
+                        f"подарков={info['gifts_count']} (диапазон={min_gifts}..{max_gifts or '∞'}, проверено {checked_count})"
                     )
                     if on_progress is not None:
                         await on_progress(
@@ -289,31 +297,39 @@ async def run_parser_task(
                             break
                         await process_user(getattr(member, "user", None))
                 except (ChatAdminRequired, Exception) as err:
-                    print(f"[WARN] get_chat_members недоступен ({err!r}), идём по истории...")
-                    if on_progress is not None and not stopped_by_user:
-                        await on_progress(
-                            checked_count,
-                            max_candidates_scan,
-                            len(collected),
-                            max_users,
-                            "Читаем историю чата",
-                        )
-                    async for message in app.get_chat_history(
-                        target_chat,
-                        limit=HISTORY_LIMIT,
-                    ):
-                        messages_read += 1
-                        if cancel_event is not None and cancel_event.is_set():
-                            stopped_by_user = True
-                            break
-                        if len(collected) >= max_users or checked_count >= max_candidates_scan:
-                            break
-                        await process_user(getattr(message, "from_user", None))
+                    print(f"[WARN] get_chat_members прерван ({err!r}), добираем по истории...")
+
+            # Всегда добираем из истории, если участников не хватило или список участников оборвался
+            if (
+                not stopped_by_user
+                and len(collected) < max_users
+                and checked_count < max_candidates_scan
+            ):
+                if on_progress is not None:
+                    await on_progress(
+                        checked_count,
+                        max_candidates_scan,
+                        len(collected),
+                        max_users,
+                        "Читаем историю чата",
+                    )
+                hist_limit = max(HISTORY_LIMIT, max_candidates_scan * 6, 1000)
+                async for message in app.get_chat_history(
+                    target_chat,
+                    limit=hist_limit,
+                ):
+                    messages_read += 1
+                    if cancel_event is not None and cancel_event.is_set():
+                        stopped_by_user = True
+                        break
+                    if len(collected) >= max_users or checked_count >= max_candidates_scan:
+                        break
+                    await process_user(getattr(message, "from_user", None))
 
         print(
             f"[DONE] Участников: {members_read}, сообщений: {messages_read}, "
             f"проверено: {checked_count}, ошибок_подарков: {gift_errors}, "
-            f"найдено: {len(collected)}, мин_подарков: {min_nft_gifts}, остановлено: {stopped_by_user}"
+            f"найдено: {len(collected)}, диапазон: {min_gifts}..{max_gifts or '∞'}, остановлено: {stopped_by_user}"
         )
         return {
             "users": collected,
