@@ -93,7 +93,8 @@ async def validate_target_chat(raw_chat: str) -> tuple[bool, str | int, str]:
                 target,
                 f"Telegram временно ограничил запросы. Повторите через {err.value + 1} сек.",
             )
-        except Exception:
+        except Exception as err:
+            print(f"[VALIDATE_ERR {target}]: {err!r}")
             return (
                 False,
                 target,
@@ -113,7 +114,8 @@ async def _extract_user_gifts_info(app: Client, user, only_unique_nft: bool) -> 
         )
     )
 
-    for saved in getattr(response, "gifts", []):
+    raw_gifts = getattr(response, "gifts", []) or []
+    for saved in raw_gifts:
         gift_obj = getattr(saved, "gift", None)
         if gift_obj is None:
             continue
@@ -166,7 +168,9 @@ async def run_parser_task(
         collected: list[dict] = []
         seen_ids: set[int] = set()
         checked_count = 0
+        members_read = 0
         messages_read = 0
+        gift_errors = 0
         stopped_by_user = False
 
         if cancel_event is not None and cancel_event.is_set():
@@ -184,7 +188,7 @@ async def run_parser_task(
                 await on_progress(0, max_candidates_scan, 0, max_users, "Сканируем участников")
 
             async def process_user(user) -> None:
-                nonlocal checked_count, stopped_by_user
+                nonlocal checked_count, gift_errors, stopped_by_user
 
                 if cancel_event is not None and cancel_event.is_set():
                     stopped_by_user = True
@@ -225,9 +229,15 @@ async def run_parser_task(
                             user,
                             only_unique_nft=only_unique_nft,
                         )
-                    except Exception:
+                    except Exception as err2:
+                        gift_errors += 1
+                        if gift_errors <= 10:
+                            print(f"[GIFT_ERR retry user={user.id} @{user.username}]: {err2!r}")
                         return
-                except Exception:
+                except Exception as err:
+                    gift_errors += 1
+                    if gift_errors <= 10:
+                        print(f"[GIFT_ERR user={user.id} @{user.username}]: {err!r}")
                     return
 
                 if info["gifts_count"] > 0:
@@ -260,6 +270,7 @@ async def run_parser_task(
             if not stopped_by_user:
                 try:
                     async for member in app.get_chat_members(target_chat):
+                        members_read += 1
                         if cancel_event is not None and cancel_event.is_set():
                             stopped_by_user = True
                             break
@@ -267,7 +278,7 @@ async def run_parser_task(
                             break
                         await process_user(getattr(member, "user", None))
                 except (ChatAdminRequired, Exception) as err:
-                    print(f"[WARN] get_chat_members недоступен ({err}), идём по истории...")
+                    print(f"[WARN] get_chat_members недоступен ({err!r}), идём по истории...")
                     if on_progress is not None and not stopped_by_user:
                         await on_progress(
                             checked_count,
@@ -289,7 +300,8 @@ async def run_parser_task(
                         await process_user(getattr(message, "from_user", None))
 
         print(
-            f"[DONE] Сообщений: {messages_read}, проверено: {checked_count}, "
+            f"[DONE] Участников: {members_read}, сообщений: {messages_read}, "
+            f"проверено: {checked_count}, ошибок_подарков: {gift_errors}, "
             f"найдено: {len(collected)}, остановлено: {stopped_by_user}"
         )
         return {
