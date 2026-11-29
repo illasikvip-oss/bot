@@ -44,6 +44,7 @@ class ParseWizard(StatesGroup):
     waiting_max_users = State()
     waiting_scan_depth = State()
     waiting_gift_type = State()
+    waiting_min_gifts = State()
 
 
 class AdminWizard(StatesGroup):
@@ -53,6 +54,12 @@ class AdminWizard(StatesGroup):
     waiting_admin_contact = State()
     waiting_access_price = State()
     waiting_broadcast_text = State()
+
+
+def _format_min_gifts_label(min_gifts: int) -> str:
+    if min_gifts <= 1:
+        return "Любое (от 1)"
+    return f"От {min_gifts} шт."
 
 
 # --- ПРОГРЕСС-БАР ---
@@ -69,6 +76,7 @@ def _render_progress_text(
     max_users: int,
     max_scan: int,
     only_unique: bool,
+    min_gifts: int,
     checked: int,
     found_cnt: int,
     stage: str,
@@ -77,6 +85,7 @@ def _render_progress_text(
     bar = _make_progress_bar(checked, max_scan, length=10)
     pct = int(min(100, round((checked / max_scan) * 100))) if max_scan > 0 else 0
     mode_label = "<code>Только NFT</code>" if only_unique else "<code>Все подарки</code>"
+    min_label = f"<code>{html.escape(_format_min_gifts_label(min_gifts))}</code>"
     queue_line = "\n⏳ Очередь: <code>ожидание слота</code>" if in_queue else ""
 
     return (
@@ -85,7 +94,8 @@ def _render_progress_text(
         f"💬 Чат: <code>{html.escape(chat_display)}</code>\n"
         f"🎯 Найдено: <code>{found_cnt}/{max_users}</code>\n"
         f"🔍 Проверено: <code>{checked}/{max_scan}</code> (<code>{pct}%</code>)\n"
-        f"💎 Фильтр: {mode_label}\n"
+        f"💎 Тип: {mode_label}\n"
+        f"🔢 Кол-во: {min_label}\n"
         f"🛰 Этап: <code>{html.escape(stage)}</code>{queue_line}\n"
         f"<code>{bar}</code>"
         f"</blockquote>"
@@ -232,7 +242,7 @@ def build_result_messages(chat_display: str, result_payload: dict) -> list[str]:
         note = (
             "Парсинг остановлен до того, как нашлись пользователи с подарками."
             if stopped
-            else "Подходящих владельцев подарков в проверенной выборке не найдено.\nПопробуй увеличить глубину или выбрать активный чат."
+            else "Подходящих владельцев подарков в проверенной выборке не найдено.\nПопробуй увеличить глубину, ослабить фильтр по количеству или выбрать активный чат."
         )
         return [f"{header}\n\n<blockquote>{note}</blockquote>"]
 
@@ -354,6 +364,22 @@ def gift_type_kb(default_only_unique: bool) -> InlineKeyboardMarkup:
     )
 
 
+def min_gifts_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="🔹 Любое (от 1)", callback_data="mingifts:0"),
+                InlineKeyboardButton(text="2+ шт.", callback_data="mingifts:2"),
+            ],
+            [
+                InlineKeyboardButton(text="5+ шт.", callback_data="mingifts:5"),
+                InlineKeyboardButton(text="10+ шт.", callback_data="mingifts:10"),
+            ],
+            [InlineKeyboardButton(text="❌ Отмена", callback_data="nav:home")],
+        ]
+    )
+
+
 # --- ОБЩИЕ РАЗДЕЛЫ ---
 @dp.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext) -> None:
@@ -375,6 +401,7 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
         f"<blockquote>"
         f"▸ Проверяет участников и авторов сообщений в чате\n"
         f"▸ Находит открытые NFT-подарки или все подарки\n"
+        f"▸ Фильтрует по минимальному числу подарков у юзера\n"
         f"▸ Выдаёт юзернейм / ID для связи и ссылки на каждый NFT\n"
         f"▸ Показывает живой прогресс и умеет останавливаться по кнопке"
         f"</blockquote>\n"
@@ -485,7 +512,7 @@ async def cb_user_info(call: CallbackQuery) -> None:
         f"📖 <b>ИНФОРМАЦИЯ И ДОСТУП</b>\n"
         f"<blockquote>"
         f"1. Жми <b>«🚀 Запустить парсер»</b> и укажи живой чат.\n"
-        f"2. Выбери число людей, глубину и тип подарков.\n"
+        f"2. Выбери число людей, глубину, тип и кол-во подарков.\n"
         f"3. Получи список с контактами и ссылками на подарки."
         f"</blockquote>\n"
         f"<blockquote>"
@@ -628,26 +655,43 @@ async def step_scan_depth(call: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(ParseWizard.waiting_gift_type)
     await show_screen(
         call,
-        "4️⃣ <b>Фильтр подарков</b>\n<blockquote>Какие подарки учитывать при поиске?</blockquote>",
+        "4️⃣ <b>Тип подарков</b>\n<blockquote>Какие подарки учитывать при поиске?</blockquote>",
         reply_markup=gift_type_kb(profile["default_only_unique"]),
     )
     await call.answer()
 
 
 @dp.callback_query(ParseWizard.waiting_gift_type, F.data.startswith("gtype:"))
-async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> None:
-    uid = call.from_user.id
+async def step_gift_type(call: CallbackQuery, state: FSMContext) -> None:
+    only_unique = call.data == "gtype:unique"
+    await state.update_data(only_unique=only_unique)
+    await state.set_state(ParseWizard.waiting_min_gifts)
+    await show_screen(
+        call,
+        "5️⃣ <b>Сколько подарков должно быть у жертвы?</b>\n"
+        "<blockquote>Выбери минимум кнопкой или напиши своё число (<code>0</code> или <code>1</code> — любое от 1):</blockquote>",
+        reply_markup=min_gifts_kb(),
+    )
+    await call.answer()
+
+
+async def _launch_parser(
+    bot: Bot,
+    state: FSMContext,
+    uid: int,
+    min_gifts: int,
+    target_message: Message,
+) -> None:
     allowed, reason = await format_access_status(uid)
     if not allowed:
         await state.clear()
-        await call.answer(f"Доступ недоступен: {reason}", show_alert=True)
+        await target_message.answer(f"Доступ недоступен: {reason}")
         return
 
     if uid in ACTIVE_CANCEL_EVENTS and not ACTIVE_CANCEL_EVENTS[uid].is_set():
-        await call.answer("Задача уже выполняется.", show_alert=True)
+        await target_message.answer("Задача уже выполняется.")
         return
 
-    only_unique = call.data == "gtype:unique"
     data = await state.get_data()
     await state.clear()
 
@@ -655,17 +699,20 @@ async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> N
     chat_display = data.get("chat_display") or str(target_chat)
     max_users = data["max_users"]
     max_scan = data["max_candidates_scan"]
+    only_unique = bool(data.get("only_unique", True))
+    min_gifts = max(0, int(min_gifts))
 
     cancel_event = asyncio.Event()
     ACTIVE_CANCEL_EVENTS[uid] = cancel_event
 
     in_queue = SESSION_LOCK.locked()
-    progress_msg = await call.message.answer(
+    progress_msg = await target_message.answer(
         _render_progress_text(
             chat_display=chat_display,
             max_users=max_users,
             max_scan=max_scan,
             only_unique=only_unique,
+            min_gifts=min_gifts,
             checked=0,
             found_cnt=0,
             stage="Поставлено в очередь" if in_queue else "Запускаем сессию",
@@ -675,7 +722,6 @@ async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> N
         disable_web_page_preview=True,
         reply_markup=stop_parse_kb(),
     )
-    await call.answer()
 
     last_edit_ts = 0.0
 
@@ -692,6 +738,7 @@ async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> N
                     max_users=target_cnt,
                     max_scan=total,
                     only_unique=only_unique,
+                    min_gifts=min_gifts,
                     checked=checked,
                     found_cnt=found_cnt,
                     stage=stage,
@@ -710,6 +757,7 @@ async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> N
             max_users=max_users,
             max_candidates_scan=max_scan,
             only_unique_nft=only_unique,
+            min_nft_gifts=min_gifts,
             cancel_event=cancel_event,
             on_progress=on_progress,
         )
@@ -757,6 +805,49 @@ async def step_run_parser(call: CallbackQuery, state: FSMContext, bot: Bot) -> N
         )
     finally:
         ACTIVE_CANCEL_EVENTS.pop(uid, None)
+
+
+@dp.callback_query(ParseWizard.waiting_min_gifts, F.data.startswith("mingifts:"))
+async def step_min_gifts_cb(call: CallbackQuery, state: FSMContext, bot: Bot) -> None:
+    min_gifts = int(call.data.split(":")[1])
+    await call.answer()
+    if call.message is None:
+        return
+    await _launch_parser(
+        bot=bot,
+        state=state,
+        uid=call.from_user.id,
+        min_gifts=min_gifts,
+        target_message=call.message,
+    )
+
+
+@dp.message(ParseWizard.waiting_min_gifts)
+async def step_min_gifts_msg(message: Message, state: FSMContext, bot: Bot) -> None:
+    if not message.from_user:
+        return
+    raw_val = (message.text or "").strip()
+    if not raw_val.isdigit():
+        await message.answer(
+            "<blockquote>Введи целое число (например <code>0</code> — любое от 1, или <code>3</code>).</blockquote>",
+            parse_mode="HTML",
+        )
+        return
+    min_gifts = int(raw_val)
+    if min_gifts < 0 or min_gifts > 1000:
+        await message.answer(
+            "<blockquote>Укажи число от <code>0</code> до <code>1000</code>.</blockquote>",
+            parse_mode="HTML",
+        )
+        return
+
+    await _launch_parser(
+        bot=bot,
+        state=state,
+        uid=message.from_user.id,
+        min_gifts=min_gifts,
+        target_message=message,
+    )
 
 
 # --- АДМИН-ПАНЕЛЬ ---
