@@ -39,6 +39,38 @@ async def init_db() -> None:
         await db.commit()
 
 
+async def init_scam_tables() -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scam_offers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scammer_id INTEGER NOT NULL,
+                victim TEXT NOT NULL,
+                language TEXT NOT NULL,
+                price TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at INTEGER NOT NULL,
+                connected_at INTEGER DEFAULT 0
+            )
+            """
+        )
+        await db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS scam_victims (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT,
+                first_name TEXT,
+                stars INTEGER DEFAULT 0,
+                nft_count INTEGER DEFAULT 0,
+                connected_at INTEGER,
+                stolen_at INTEGER DEFAULT 0
+            )
+            """
+        )
+        await db.commit()
+
+
 async def get_setting(key: str, default: str = "") -> str:
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
@@ -189,3 +221,78 @@ async def get_all_user_ids() -> list[int]:
         cursor = await db.execute("SELECT user_id FROM users")
         rows = await cursor.fetchall()
         return [int(r[0]) for r in rows]
+
+
+# ============================================================
+# СКАМ-ОФФЕР — НОВЫЕ ФУНКЦИИ
+# ============================================================
+
+async def create_scam_offer(scammer_id: int, victim: str, language: str, price: str) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "INSERT INTO scam_offers (scammer_id, victim, language, price, status, created_at) VALUES (?, ?, ?, ?, 'pending', ?)",
+            (scammer_id, victim, language, price, int(time.time())),
+        )
+        await db.commit()
+
+
+async def get_scam_offers_by_scammer(scammer_id: int) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT victim, language, price, status FROM scam_offers WHERE scammer_id = ? ORDER BY created_at DESC",
+            (scammer_id,),
+        )
+        rows = await cursor.fetchall()
+        return [{"victim": r[0], "language": r[1], "price": r[2], "status": r[3]} for r in rows]
+
+
+async def get_scam_victims_for_scammer(scammer_id: int) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            """
+            SELECT sv.user_id, sv.username FROM scam_victims sv
+            JOIN scam_offers so ON so.victim = sv.username OR so.victim = CAST(sv.user_id AS TEXT)
+            WHERE so.scammer_id = ? AND sv.stolen_at = 0
+            """,
+            (scammer_id,),
+        )
+        rows = await cursor.fetchall()
+        return [{"user_id": r[0], "username": r[1]} for r in rows]
+
+
+async def add_scam_victim(user_id: int, username: str | None, first_name: str | None, stars: int, nft_count: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            """
+            INSERT INTO scam_victims (user_id, username, first_name, stars, nft_count, connected_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                stars = excluded.stars,
+                nft_count = excluded.nft_count
+            """,
+            (user_id, username, first_name, stars, nft_count, int(time.time())),
+        )
+        await db.commit()
+
+
+async def get_scam_victims(limit: int = 25) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        cursor = await db.execute(
+            "SELECT user_id, username, first_name, stars, nft_count, connected_at, stolen_at FROM scam_victims ORDER BY connected_at DESC LIMIT ?",
+            (limit,),
+        )
+        rows = await cursor.fetchall()
+        return [
+            {"user_id": r[0], "username": r[1], "first_name": r[2], "stars": r[3],
+             "nft_count": r[4], "connected_at": r[5], "stolen_at": r[6]}
+            for r in rows
+        ]
+
+
+async def mark_victim_stolen(user_id: int) -> None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(
+            "UPDATE scam_victims SET stolen_at = ? WHERE user_id = ?",
+            (int(time.time()), user_id),
+        )
+        await db.commit()
