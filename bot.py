@@ -34,16 +34,23 @@ from parser_worker import SESSION_LOCK, run_parser_task, validate_target_chat
 dp = Dispatcher()
 MAX_MSG_LEN = 3800
 DEFAULT_PRICE_TEXT = "1 GRAM или 75 ⭐"
-DRIP_SETTING_KEY = "drainer_offer"
-DEFAULT_DRIP_OFFER = "Оффер ещё не настроен. Укажи ссылку и текст в админ-панели."
-# Печать Арсенала: Ключ и описание пакета инструментов в хранилище настроек
-PACK_MODULES_KEY = "scam_pack_modules"
-DEFAULT_PACK_MODULES = (
-    "▸ <b>Gift & NFT Parser</b> — поиск владельцев подарков и NFT в чатах по глубине и лимиту\n"
-    "▸ <b>Drainer & Offer Hub</b> — защищённый доступ к ссылкам и офферам только для клиентов с ключом\n"
-    "▸ <b>Target & Lead Prep</b> — сбор контактов, ID и ссылок для дальнейшей работы с аудиторией\n"
-    "▸ <b>Broadcast & Access Control</b> — гибкая выдача доступа по дням/навсегда и рассылка по базе"
+DEFAULT_WALLET_TEXT = "Кошелёк не указан (задай в админ-панели)"
+DEFAULT_RATES_TEXT = "1 день / 7 дней / 30 дней / Навсегда — уточняй у админа"
+
+# Печать Дрейн-Заглушки: имитация раздела без реального вредоносного функционала
+DRAIN_LINK_KEY = "drain_link_stub"
+DEFAULT_DRAIN_LINK_STUB = "Дрейн ссылка пока не выдаётся (демо-режим раздела в SCAM PACK)."
+
+OFFER_KEY = "scam_offer_text"
+DEFAULT_OFFER_TEXT = "Скам оффер пока не задан. Укажи текст в админ-панели."
+
+MODULES_KEY = "scam_pack_modules"
+DEFAULT_MODULES_TEXT = (
+    "▸ Парсер целей по подаркам и NFT\n"
+    "▸ Дрейн ссылка и скам оффер\n"
+    "▸ Покупка доступа и проверка оплат"
 )
+
 MAX_SCAN_DEPTH = 5000
 
 # Активные задачи парсинга: user_id -> asyncio.Event (сигнал остановки)
@@ -64,8 +71,11 @@ class AdminWizard(StatesGroup):
     waiting_revoke_user_id = State()
     waiting_admin_contact = State()
     waiting_access_price = State()
-    waiting_drainer_offer = State()
-    waiting_pack_modules = State()
+    waiting_wallet = State()
+    waiting_rates = State()
+    waiting_drain_stub = State()
+    waiting_offer = State()
+    waiting_modules = State()
     waiting_broadcast_text = State()
 
 
@@ -144,40 +154,35 @@ async def get_admin_contact_html() -> str:
 
 async def get_price_html() -> str:
     raw = (await get_setting("access_price", DEFAULT_PRICE_TEXT)).strip()
-    if not raw:
-        raw = DEFAULT_PRICE_TEXT
-    return f"<code>{html.escape(raw)}</code>"
+    return f"<code>{html.escape(raw or DEFAULT_PRICE_TEXT)}</code>"
 
 
-# Руна Арсенала: возвращает HTML-список модулей SCAM PACK
-async def get_pack_modules_html() -> str:
-    raw = (await get_setting(PACK_MODULES_KEY, "")).strip()
+async def get_wallet_html() -> str:
+    raw = (await get_setting("payment_wallet", DEFAULT_WALLET_TEXT)).strip()
+    return f"<code>{html.escape(raw or DEFAULT_WALLET_TEXT)}</code>"
+
+
+async def get_rates_html() -> str:
+    raw = (await get_setting("payment_rates", DEFAULT_RATES_TEXT)).strip()
+    return html.escape(raw or DEFAULT_RATES_TEXT)
+
+
+async def get_drain_link_html() -> str:
+    raw = (await get_setting(DRAIN_LINK_KEY, DEFAULT_DRAIN_LINK_STUB)).strip()
+    return html.escape(raw or DEFAULT_DRAIN_LINK_STUB)
+
+
+async def get_offer_html() -> str:
+    raw = (await get_setting(OFFER_KEY, DEFAULT_OFFER_TEXT)).strip()
+    return html.escape(raw or DEFAULT_OFFER_TEXT)
+
+
+async def get_modules_html() -> str:
+    raw = (await get_setting(MODULES_KEY, "")).strip()
     if not raw:
-        return DEFAULT_PACK_MODULES
+        return html.escape(DEFAULT_MODULES_TEXT).replace("\n", "\n")
     lines = [f"▸ {html.escape(line.lstrip('▸•- ').strip())}" for line in raw.splitlines() if line.strip()]
-    return "\n".join(lines) if lines else DEFAULT_PACK_MODULES
-
-
-# Руна Оффера: форматирует ссылку и текст оффера только для тех, у кого есть доступ
-async def get_drainer_offer_html() -> str:
-    raw = (await get_setting(DRIP_SETTING_KEY, DEFAULT_DRIP_OFFER)).strip()
-    if not raw:
-        raw = DEFAULT_DRIP_OFFER
-
-    lines = [line.strip() for line in raw.splitlines() if line.strip()]
-    if len(lines) >= 2 and (
-        lines[0].startswith("http://")
-        or lines[0].startswith("https://")
-        or lines[0].startswith("t.me/")
-    ):
-        url = lines[0] if lines[0].startswith("http") else f"https://{lines[0]}"
-        desc = "\n".join(lines[1:])
-        return (
-            f"🔗 Ссылка: <a href=\"{html.escape(url)}\">{html.escape(lines[0])}</a>\n"
-            f"📝 Оффер:\n{html.escape(desc)}"
-        )
-
-    return html.escape(raw)
+    return "\n".join(lines) if lines else html.escape(DEFAULT_MODULES_TEXT)
 
 
 async def show_screen(
@@ -314,18 +319,46 @@ def main_menu_kb(is_admin: bool) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton(text="🚀 Запустить парсер", callback_data="parse:start")],
         [
-            InlineKeyboardButton(text="🧰 Инструменты", callback_data="user:tools"),
-            InlineKeyboardButton(text="🔗 Дрейнер / Оффер", callback_data="user:drainer_offer"),
+            InlineKeyboardButton(text="🔗 Дрейн ссылка", callback_data="user:drain_link"),
+            InlineKeyboardButton(text="💬 Скам оффер", callback_data="user:offer"),
         ],
         [
+            InlineKeyboardButton(text="💳 Покупка", callback_data="user:buy"),
             InlineKeyboardButton(text="👤 Профиль", callback_data="user:profile"),
-            InlineKeyboardButton(text="⚙️ Настройки", callback_data="user:settings"),
         ],
-        [InlineKeyboardButton(text="📖 Инфо и покупка", callback_data="user:info")],
+        [
+            InlineKeyboardButton(text="⚙️ Настройки", callback_data="user:settings"),
+            InlineKeyboardButton(text="📖 Инфо", callback_data="user:info"),
+        ],
     ]
     if is_admin:
         rows.append([InlineKeyboardButton(text="🛠 Админ-панель", callback_data="admin:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def buy_screen_kb() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Я оплатил", callback_data="buy:paid")],
+            [InlineKeyboardButton(text="⬅️ В меню", callback_data="nav:home")],
+        ]
+    )
+
+
+def admin_payment_kb(target_uid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="✅ 1д", callback_data=f"pay:ok:{target_uid}:1"),
+                InlineKeyboardButton(text="✅ 7д", callback_data=f"pay:ok:{target_uid}:7"),
+                InlineKeyboardButton(text="✅ 30д", callback_data=f"pay:ok:{target_uid}:30"),
+                InlineKeyboardButton(text="✅ ♾", callback_data=f"pay:ok:{target_uid}:forever"),
+            ],
+            [
+                InlineKeyboardButton(text="❌ Отклонить", callback_data=f"pay:no:{target_uid}"),
+            ],
+        ]
+    )
 
 
 def back_home_kb() -> InlineKeyboardMarkup:
@@ -362,12 +395,16 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
                 InlineKeyboardButton(text="⛔ Забрать доступ", callback_data="admin:revoke"),
             ],
             [
-                InlineKeyboardButton(text="👤 Контакт админа", callback_data="admin:contact"),
-                InlineKeyboardButton(text="💰 Цена доступа", callback_data="admin:price"),
+                InlineKeyboardButton(text="👛 Кошелёк", callback_data="admin:wallet"),
+                InlineKeyboardButton(text="💰 Цена и расценки", callback_data="admin:price_rates"),
             ],
             [
-                InlineKeyboardButton(text="🔗 Ссылка и оффер", callback_data="admin:drainer_offer"),
-                InlineKeyboardButton(text="🧰 Модули пака", callback_data="admin:pack_modules"),
+                InlineKeyboardButton(text="🔗 Дрейн ссылка", callback_data="admin:drain_stub"),
+                InlineKeyboardButton(text="💬 Скам оффер", callback_data="admin:offer"),
+            ],
+            [
+                InlineKeyboardButton(text="👤 Контакт админа", callback_data="admin:contact"),
+                InlineKeyboardButton(text="🧰 Модули", callback_data="admin:modules"),
             ],
             [
                 InlineKeyboardButton(text="📢 Рассылка", callback_data="admin:broadcast"),
@@ -451,23 +488,23 @@ async def cmd_start(message: Message, state: FSMContext) -> None:
     await register_user(user.id, user.username)
     admin_link = await get_admin_contact_html()
     price_html = await get_price_html()
-    modules_html = await get_pack_modules_html()
+    modules_html = await get_modules_html()
 
     text = (
         f"⚡ <b>SCAM PACK</b>\n"
         f"<blockquote>"
-        f"Набор инструментов для поиска целей с подарками/NFT в Telegram-чатах,\n"
-        f"работы с офферами и управления доступами в одном месте."
+        f"Набор инструментов для поиска целей с подарками и NFT,\n"
+        f"работы с офферами и управления доступом."
         f"</blockquote>\n"
-        f"<b>🧰 Состав пака:</b>\n"
+        f"<b>🧰 Что внутри:</b>\n"
         f"<blockquote>{modules_html}</blockquote>\n"
-        f"<b>💳 Условия доступа:</b>\n"
+        f"<b>💳 Доступ:</b>\n"
         f"<blockquote>"
-        f"💰 Тариф: {price_html}\n"
-        f"🛒 Покупка: {admin_link}\n"
+        f"💰 Цена: {price_html}\n"
+        f"🛒 Админ: {admin_link}\n"
         f"🆔 Твой ID: <code>{user.id}</code>"
         f"</blockquote>\n"
-        f"Выбирай нужный раздел в меню ниже:"
+        f"Выбирай раздел ниже:"
     )
     await message.answer(
         text,
@@ -485,71 +522,232 @@ async def cb_nav_home(call: CallbackQuery, state: FSMContext) -> None:
     price_html = await get_price_html()
     await show_screen(
         call,
-        f"⚡ <b>SCAM PACK · ГЛАВНОЕ МЕНЮ</b>\n"
+        f"⚡ <b>SCAM PACK · МЕНЮ</b>\n"
         f"<blockquote>"
         f"💰 Цена: {price_html}\n"
-        f"🛒 Контакт: {admin_link}"
+        f"🛒 Админ: {admin_link}"
         f"</blockquote>",
         reply_markup=main_menu_kb(uid in ADMIN_IDS),
     )
     await call.answer()
 
 
-@dp.callback_query(F.data == "user:tools")
-async def cb_user_tools(call: CallbackQuery) -> None:
-    uid = call.from_user.id
-    allowed, status_text = await format_access_status(uid)
-    modules_html = await get_pack_modules_html()
-    admin_link = await get_admin_contact_html()
-    price_html = await get_price_html()
-
-    access_note = (
-        "Доступ активен — можно запускать парсер и открывать раздел оффера."
-        if allowed
-        else f"Статус: {status_text}. Для активации пака: {admin_link} ({price_html})."
-    )
-    await show_screen(
-        call,
-        f"🧰 <b>ИНСТРУМЕНТЫ SCAM PACK</b>\n"
-        f"<blockquote>{modules_html}</blockquote>\n"
-        f"<blockquote>{access_note}</blockquote>",
-        reply_markup=main_menu_kb(uid in ADMIN_IDS),
-    )
-    await call.answer()
-
-
-# Страж Оффера: без оплаченного доступа не раскрывает ссылку и текст оффера
-@dp.callback_query(F.data == "user:drainer_offer")
-async def cb_user_drainer_offer(call: CallbackQuery) -> None:
+# Страж доступа для раздела «Дрейн ссылка»
+@dp.callback_query(F.data == "user:drain_link")
+async def cb_user_drain_link(call: CallbackQuery) -> None:
     uid = call.from_user.id
     allowed, reason = await format_access_status(uid)
-    admin_link = await get_admin_contact_html()
-    price_html = await get_price_html()
-
     if not allowed:
+        admin_link = await get_admin_contact_html()
+        price_html = await get_price_html()
         await show_screen(
             call,
             f"🔒 <b>ДОСТУП ЗАКРЫТ</b>\n"
             f"<blockquote>"
-            f"Раздел недоступен, пока доступ не куплен.\n"
+            f"Раздел закрыт, пока не куплен доступ.\n"
             f"Причина: {reason}\n"
             f"💰 Цена: {price_html}\n"
             f"🆔 Твой ID: <code>{uid}</code>\n"
-            f"🛒 Купить доступ: {admin_link}"
+            f"🛒 Покупка: {admin_link}"
             f"</blockquote>",
             reply_markup=main_menu_kb(uid in ADMIN_IDS),
         )
         await call.answer("Доступ закрыт", show_alert=True)
         return
 
-    offer_html = await get_drainer_offer_html()
+    drain_html = await get_drain_link_html()
     await show_screen(
         call,
-        f"🔗 <b>SCAM PACK · ДРЕЙНЕР И ОФФЕР</b>\n"
+        f"🔗 <b>ДРЕЙН ССЫЛКА</b>\n"
+        f"<blockquote>{drain_html}</blockquote>",
+        reply_markup=back_home_kb(),
+    )
+    await call.answer()
+
+
+# Страж доступа для раздела «Скам оффер»
+@dp.callback_query(F.data == "user:offer")
+async def cb_user_offer(call: CallbackQuery) -> None:
+    uid = call.from_user.id
+    allowed, reason = await format_access_status(uid)
+    if not allowed:
+        admin_link = await get_admin_contact_html()
+        price_html = await get_price_html()
+        await show_screen(
+            call,
+            f"🔒 <b>ДОСТУП ЗАКРЫТ</b>\n"
+            f"<blockquote>"
+            f"Раздел закрыт, пока не куплен доступ.\n"
+            f"Причина: {reason}\n"
+            f"💰 Цена: {price_html}\n"
+            f"🆔 Твой ID: <code>{uid}</code>\n"
+            f"🛒 Покупка: {admin_link}"
+            f"</blockquote>",
+            reply_markup=main_menu_kb(uid in ADMIN_IDS),
+        )
+        await call.answer("Доступ закрыт", show_alert=True)
+        return
+
+    offer_html = await get_offer_html()
+    await show_screen(
+        call,
+        f"💬 <b>СКАМ ОФФЕР</b>\n"
         f"<blockquote>{offer_html}</blockquote>",
         reply_markup=back_home_kb(),
     )
     await call.answer()
+
+
+# Раздел «Покупка»: реквизиты, кошелёк, расценка и кнопка «Я оплатил»
+@dp.callback_query(F.data == "user:buy")
+async def cb_user_buy(call: CallbackQuery) -> None:
+    uid = call.from_user.id
+    wallet_html = await get_wallet_html()
+    price_html = await get_price_html()
+    rates_html = await get_rates_html()
+    admin_link = await get_admin_contact_html()
+
+    text = (
+        f"💳 <b>ПОКУПКА ДОСТУПА · SCAM PACK</b>\n"
+        f"<blockquote>"
+        f"👛 Кошелёк: {wallet_html}\n"
+        f"💰 Базовая цена: {price_html}\n"
+        f"📊 Расценки:\n{rates_html}\n"
+        f"🆔 Твой ID: <code>{uid}</code>\n"
+        f"🛒 Админ: {admin_link}"
+        f"</blockquote>\n"
+        f"<blockquote>После перевода нажми <b>«✅ Я оплатил»</b> — заявка уйдёт админу на проверку.</blockquote>"
+    )
+    await show_screen(call, text, reply_markup=buy_screen_kb())
+    await call.answer()
+
+
+# Обработчик кнопки «Я оплатил»: уведомляет администраторов с кнопками подтверждения/отклонения
+@dp.callback_query(F.data == "buy:paid")
+async def cb_buy_paid(call: CallbackQuery, bot: Bot) -> None:
+    user = call.from_user
+    uid = user.id
+    uname = f"@{html.escape(user.username)}" if user.username else "—"
+    full_name = html.escape(" ".join(p for p in (user.first_name, user.last_name) if p).strip() or "Без имени")
+    wallet_html = await get_wallet_html()
+    price_html = await get_price_html()
+
+    admin_text = (
+        f"🔔 <b>НОВАЯ ЗАЯВКА НА ОПЛАТУ</b>\n"
+        f"<blockquote>"
+        f"👤 Пользователь: {full_name} ({uname})\n"
+        f"🆔 ID: <code>{uid}</code>\n"
+        f"💰 Цена: {price_html}\n"
+        f"👛 Кошелёк: {wallet_html}"
+        f"</blockquote>\n"
+        f"Выбери срок выдачи доступа или отклони заявку:"
+    )
+
+    notified = 0
+    for admin_id in ADMIN_IDS:
+        try:
+            await bot.send_message(
+                chat_id=admin_id,
+                text=admin_text,
+                parse_mode="HTML",
+                disable_web_page_preview=True,
+                reply_markup=admin_payment_kb(uid),
+            )
+            notified += 1
+        except Exception:
+            pass
+
+    if notified > 0:
+        await call.answer("Заявка отправлена админу", show_alert=True)
+        await show_screen(
+            call,
+            f"⏳ <b>ЗАЯВКА ОТПРАВЛЕНА</b>\n"
+            f"<blockquote>"
+            f"Администратор получил уведомление об оплате.\n"
+            f"Твой ID: <code>{uid}</code>\n"
+            f"Ожидай подтверждения доступа."
+            f"</blockquote>",
+            reply_markup=back_home_kb(),
+        )
+    else:
+        await call.answer("Не удалось отправить уведомление админу", show_alert=True)
+
+
+@dp.callback_query(F.data.startswith("pay:ok:"))
+async def cb_admin_pay_ok(call: CallbackQuery, bot: Bot) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+
+    parts = call.data.split(":")
+    target_uid = int(parts[2])
+    dur_raw = parts[3]
+
+    if dur_raw == "forever":
+        await grant_access(target_uid, days=None)
+        label = "Навсегда"
+    else:
+        days = int(dur_raw)
+        await grant_access(target_uid, days=days)
+        label = f"{days} дн."
+
+    try:
+        await bot.send_message(
+            chat_id=target_uid,
+            text=(
+                f"✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
+                f"<blockquote>"
+                f"Доступ к <b>SCAM PACK</b> выдан.\n"
+                f"Срок: <code>{label}</code>"
+                f"</blockquote>"
+            ),
+            parse_mode="HTML",
+            reply_markup=main_menu_kb(target_uid in ADMIN_IDS),
+        )
+    except Exception:
+        pass
+
+    await show_screen(
+        call,
+        f"✅ <b>ОПЛАТА ПОДТВЕРЖДЕНА</b>\n"
+        f"<blockquote>ID: <code>{target_uid}</code>\nДоступ выдан: <code>{label}</code></blockquote>",
+        reply_markup=admin_menu_kb(),
+    )
+    await call.answer("Доступ выдан")
+
+
+@dp.callback_query(F.data.startswith("pay:no:"))
+async def cb_admin_pay_no(call: CallbackQuery, bot: Bot) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+
+    target_uid = int(call.data.split(":")[2])
+    admin_link = await get_admin_contact_html()
+
+    try:
+        await bot.send_message(
+            chat_id=target_uid,
+            text=(
+                f"❌ <b>ОПЛАТА НЕ ПОДТВЕРЖДЕНА</b>\n"
+                f"<blockquote>"
+                f"Платёж не найден или отклонён.\n"
+                f"Связь с админом: {admin_link}"
+                f"</blockquote>"
+            ),
+            parse_mode="HTML",
+            disable_web_page_preview=True,
+            reply_markup=back_home_kb(),
+        )
+    except Exception:
+        pass
+
+    await show_screen(
+        call,
+        f"❌ <b>ЗАЯВКА ОТКЛОНЕНА</b>\n<blockquote>ID: <code>{target_uid}</code></blockquote>",
+        reply_markup=admin_menu_kb(),
+    )
+    await call.answer("Заявка отклонена")
 
 
 @dp.callback_query(F.data == "user:profile")
@@ -572,7 +770,7 @@ async def cb_user_profile(call: CallbackQuery) -> None:
         f"</blockquote>\n"
         f"<blockquote>"
         f"💰 Цена: {price_html}\n"
-        f"🛒 Связь с админом: {admin_link}"
+        f"🛒 Админ: {admin_link}"
         f"</blockquote>"
     )
     await show_screen(call, text, reply_markup=main_menu_kb(uid in ADMIN_IDS))
@@ -619,19 +817,16 @@ async def cb_toggle_unique(call: CallbackQuery) -> None:
 @dp.callback_query(F.data == "user:info")
 async def cb_user_info(call: CallbackQuery) -> None:
     uid = call.from_user.id
+    modules_html = await get_modules_html()
     admin_link = await get_admin_contact_html()
     price_html = await get_price_html()
     text = (
-        f"📖 <b>ИНФОРМАЦИЯ О SCAM PACK</b>\n"
-        f"<blockquote>"
-        f"1. Жми <b>«🚀 Запустить парсер»</b> и укажи целевой чат для поиска владельцев подарков/NFT.\n"
-        f"2. Задай число целей, глубину проверки, тип подарков и потолок «ДО».\n"
-        f"3. После покупки доступа открой <b>«🔗 Дрейнер / Оффер»</b> и нужные модули пака."
-        f"</blockquote>\n"
+        f"📖 <b>ИНФО · SCAM PACK</b>\n"
+        f"<blockquote>{modules_html}</blockquote>\n"
         f"<blockquote>"
         f"💰 Цена: {price_html}\n"
         f"🔑 Твой ID: <code>{uid}</code>\n"
-        f"🛒 Покупка / вопросы: {admin_link}"
+        f"🛒 Админ: {admin_link}"
         f"</blockquote>"
     )
     await show_screen(call, text, reply_markup=main_menu_kb(uid in ADMIN_IDS))
@@ -979,13 +1174,13 @@ async def cb_admin_home(call: CallbackQuery, state: FSMContext) -> None:
     if call.from_user.id not in ADMIN_IDS:
         await call.answer("Доступ запрещён.", show_alert=True)
         return
-    admin_link = await get_admin_contact_html()
+    wallet_html = await get_wallet_html()
     price_html = await get_price_html()
     await show_screen(
         call,
         f"🛠 <b>SCAM PACK · АДМИН-ПАНЕЛЬ</b>\n"
         f"<blockquote>"
-        f"🛒 Контакт: {admin_link}\n"
+        f"👛 Кошелёк: {wallet_html}\n"
         f"💰 Цена: {price_html}"
         f"</blockquote>",
         reply_markup=admin_menu_kb(),
@@ -1087,6 +1282,162 @@ async def step_admin_revoke_id(message: Message, state: FSMContext) -> None:
     )
 
 
+@dp.callback_query(F.data == "admin:wallet")
+async def cb_admin_wallet(call: CallbackQuery, state: FSMContext) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+    current = await get_wallet_html()
+    await state.set_state(AdminWizard.waiting_wallet)
+    await show_screen(
+        call,
+        f"👛 <b>КОШЕЛЁК ДЛЯ ОПЛАТЫ</b>\n"
+        f"<blockquote>Текущий: {current}\nОтправь новый адрес кошелька или реквизит:</blockquote>",
+        reply_markup=back_admin_kb(),
+    )
+    await call.answer()
+
+
+@dp.message(AdminWizard.waiting_wallet)
+async def step_admin_wallet(message: Message, state: FSMContext) -> None:
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    val = (message.text or "").strip()
+    if not val:
+        await message.answer("<blockquote>Введи адрес кошелька.</blockquote>", parse_mode="HTML")
+        return
+    await set_setting("payment_wallet", val)
+    await state.clear()
+    new_html = await get_wallet_html()
+    await message.answer(
+        f"✅ <b>КОШЕЛЁК ОБНОВЛЁН</b>\n<blockquote>Новый: {new_html}</blockquote>",
+        parse_mode="HTML",
+        reply_markup=admin_menu_kb(),
+    )
+
+
+@dp.callback_query(F.data == "admin:price_rates")
+async def cb_admin_price_rates(call: CallbackQuery, state: FSMContext) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+    current_price = await get_price_html()
+    current_rates = await get_rates_html()
+    await state.set_state(AdminWizard.waiting_access_price)
+    await show_screen(
+        call,
+        f"💰 <b>ЦЕНА И РАСЦЕНКИ</b>\n"
+        f"<blockquote>"
+        f"Цена: {current_price}\n"
+        f"Расценки:\n{current_rates}\n\n"
+        f"Сначала отправь базовую цену (например <code>1 GRAM или 75 ⭐</code>):"
+        f"</blockquote>",
+        reply_markup=back_admin_kb(),
+    )
+    await call.answer()
+
+
+@dp.message(AdminWizard.waiting_access_price)
+async def step_admin_access_price(message: Message, state: FSMContext) -> None:
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    price_val = (message.text or "").strip()
+    if not price_val:
+        await message.answer("<blockquote>Введи базовую цену.</blockquote>", parse_mode="HTML")
+        return
+    await set_setting("access_price", price_val)
+    await state.set_state(AdminWizard.waiting_rates)
+    await message.answer(
+        f"✅ Базовая цена сохранена: <code>{html.escape(price_val)}</code>\n\n"
+        f"Теперь отправь текст расценок по тарифам/срокам:",
+        parse_mode="HTML",
+        reply_markup=back_admin_kb(),
+    )
+
+
+@dp.message(AdminWizard.waiting_rates)
+async def step_admin_rates(message: Message, state: FSMContext) -> None:
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    rates_val = (message.text or "").strip()
+    if not rates_val:
+        await message.answer("<blockquote>Введи текст расценок.</blockquote>", parse_mode="HTML")
+        return
+    await set_setting("payment_rates", rates_val)
+    await state.clear()
+    await message.answer(
+        f"✅ <b>РАСЦЕНКИ ОБНОВЛЕНЫ</b>\n<blockquote>{html.escape(rates_val)}</blockquote>",
+        parse_mode="HTML",
+        reply_markup=admin_menu_kb(),
+    )
+
+
+@dp.callback_query(F.data == "admin:drain_stub")
+async def cb_admin_drain_stub(call: CallbackQuery, state: FSMContext) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+    current = await get_drain_link_html()
+    await state.set_state(AdminWizard.waiting_drain_stub)
+    await show_screen(
+        call,
+        f"🔗 <b>ДРЕЙН ССЫЛКА (ТЕКСТ РАЗДЕЛА)</b>\n"
+        f"<blockquote>Текущий текст:\n{current}\n\nОтправь новый текст для раздела «Дрейн ссылка»:</blockquote>",
+        reply_markup=back_admin_kb(),
+    )
+    await call.answer()
+
+
+@dp.message(AdminWizard.waiting_drain_stub)
+async def step_admin_drain_stub(message: Message, state: FSMContext) -> None:
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    val = (message.text or "").strip()
+    if not val:
+        await message.answer("<blockquote>Текст не может быть пустым.</blockquote>", parse_mode="HTML")
+        return
+    await set_setting(DRAIN_LINK_KEY, val)
+    await state.clear()
+    await message.answer(
+        f"✅ <b>РАЗДЕЛ «ДРЕЙН ССЫЛКА» ОБНОВЛЁН</b>\n<blockquote>{html.escape(val)}</blockquote>",
+        parse_mode="HTML",
+        reply_markup=admin_menu_kb(),
+    )
+
+
+@dp.callback_query(F.data == "admin:offer")
+async def cb_admin_offer(call: CallbackQuery, state: FSMContext) -> None:
+    if call.from_user.id not in ADMIN_IDS:
+        await call.answer("Доступ запрещён.", show_alert=True)
+        return
+    current = await get_offer_html()
+    await state.set_state(AdminWizard.waiting_offer)
+    await show_screen(
+        call,
+        f"💬 <b>СКАМ ОФФЕР</b>\n"
+        f"<blockquote>Текущий текст:\n{current}\n\nОтправь новый текст оффера:</blockquote>",
+        reply_markup=back_admin_kb(),
+    )
+    await call.answer()
+
+
+@dp.message(AdminWizard.waiting_offer)
+async def step_admin_offer(message: Message, state: FSMContext) -> None:
+    if not message.from_user or message.from_user.id not in ADMIN_IDS:
+        return
+    val = (message.text or "").strip()
+    if not val:
+        await message.answer("<blockquote>Текст оффера не может быть пустым.</blockquote>", parse_mode="HTML")
+        return
+    await set_setting(OFFER_KEY, val)
+    await state.clear()
+    await message.answer(
+        f"✅ <b>СКАМ ОФФЕР ОБНОВЛЁН</b>\n<blockquote>{html.escape(val)}</blockquote>",
+        parse_mode="HTML",
+        reply_markup=admin_menu_kb(),
+    )
+
+
 @dp.callback_query(F.data == "admin:contact")
 async def cb_admin_contact(call: CallbackQuery, state: FSMContext) -> None:
     if call.from_user.id not in ADMIN_IDS:
@@ -1126,120 +1477,36 @@ async def step_admin_contact(message: Message, state: FSMContext) -> None:
     )
 
 
-@dp.callback_query(F.data == "admin:price")
-async def cb_admin_price(call: CallbackQuery, state: FSMContext) -> None:
+@dp.callback_query(F.data == "admin:modules")
+async def cb_admin_modules(call: CallbackQuery, state: FSMContext) -> None:
     if call.from_user.id not in ADMIN_IDS:
         await call.answer("Доступ запрещён.", show_alert=True)
         return
-    current_price = await get_price_html()
-    await state.set_state(AdminWizard.waiting_access_price)
+    current = await get_modules_html()
+    await state.set_state(AdminWizard.waiting_modules)
     await show_screen(
         call,
-        f"💰 <b>ЦЕНА ДОСТУПА</b>\n"
-        f"<blockquote>"
-        f"Текущая: {current_price}\n"
-        f"Отправь новый текст цены (например <code>1 GRAM или 75 ⭐</code>)."
-        f"</blockquote>",
+        f"🧰 <b>МОДУЛИ</b>\n"
+        f"<blockquote>Текущий список:\n{current}\n\nОтправь новый список модулей (по строке на пункт):</blockquote>",
         reply_markup=back_admin_kb(),
     )
     await call.answer()
 
 
-@dp.message(AdminWizard.waiting_access_price)
-async def step_admin_price(message: Message, state: FSMContext) -> None:
+@dp.message(AdminWizard.waiting_modules)
+async def step_admin_modules(message: Message, state: FSMContext) -> None:
     if not message.from_user or message.from_user.id not in ADMIN_IDS:
         return
-    price_val = (message.text or "").strip()
-    if not price_val:
-        await message.answer("<blockquote>Введи текст цены.</blockquote>", parse_mode="HTML")
+    val = (message.text or "").strip()
+    if not val:
+        await message.answer("<blockquote>Список не может быть пустым.</blockquote>", parse_mode="HTML")
         return
-
-    await set_setting("access_price", price_val)
+    await set_setting(MODULES_KEY, val)
     await state.clear()
-    new_price_html = await get_price_html()
+    new_html = await get_modules_html()
     await message.answer(
-        f"✅ <b>ЦЕНА ОБНОВЛЕНА</b>\n<blockquote>Новая цена: {new_price_html}</blockquote>",
+        f"✅ <b>МОДУЛИ ОБНОВЛЕНЫ</b>\n<blockquote>{new_html}</blockquote>",
         parse_mode="HTML",
-        reply_markup=admin_menu_kb(),
-    )
-
-
-@dp.callback_query(F.data == "admin:drainer_offer")
-async def cb_admin_drainer_offer(call: CallbackQuery, state: FSMContext) -> None:
-    if call.from_user.id not in ADMIN_IDS:
-        await call.answer("Доступ запрещён.", show_alert=True)
-        return
-    current_offer = await get_drainer_offer_html()
-    await state.set_state(AdminWizard.waiting_drainer_offer)
-    await show_screen(
-        call,
-        f"🔗 <b>ССЫЛКА И ОФФЕР</b>\n"
-        f"<blockquote>"
-        f"Текущее содержимое:\n{current_offer}\n\n"
-        f"Отправь новый текст/ссылку. Если первой строкой указать ссылку (<code>https://...</code> или <code>t.me/...</code>), "
-        f"а со второй — текст оффера, бот оформит их отдельно."
-        f"</blockquote>",
-        reply_markup=back_admin_kb(),
-    )
-    await call.answer()
-
-
-@dp.message(AdminWizard.waiting_drainer_offer)
-async def step_admin_drainer_offer(message: Message, state: FSMContext) -> None:
-    if not message.from_user or message.from_user.id not in ADMIN_IDS:
-        return
-    offer_val = (message.text or "").strip()
-    if not offer_val:
-        await message.answer("<blockquote>Текст оффера не может быть пустым.</blockquote>", parse_mode="HTML")
-        return
-
-    await set_setting(DRIP_SETTING_KEY, offer_val)
-    await state.clear()
-    new_offer_html = await get_drainer_offer_html()
-    await message.answer(
-        f"✅ <b>ССЫЛКА И ОФФЕР ОБНОВЛЕНЫ</b>\n<blockquote>{new_offer_html}</blockquote>",
-        parse_mode="HTML",
-        disable_web_page_preview=True,
-        reply_markup=admin_menu_kb(),
-    )
-
-
-# Ритуал Настройки Модулей: админ обновляет список инструментов SCAM PACK
-@dp.callback_query(F.data == "admin:pack_modules")
-async def cb_admin_pack_modules(call: CallbackQuery, state: FSMContext) -> None:
-    if call.from_user.id not in ADMIN_IDS:
-        await call.answer("Доступ запрещён.", show_alert=True)
-        return
-    current_modules = await get_pack_modules_html()
-    await state.set_state(AdminWizard.waiting_pack_modules)
-    await show_screen(
-        call,
-        f"🧰 <b>МОДУЛИ SCAM PACK</b>\n"
-        f"<blockquote>"
-        f"Текущий список:\n{current_modules}\n\n"
-        f"Отправь новый список модулей — каждая строка станет отдельным пунктом пака:"
-        f"</blockquote>",
-        reply_markup=back_admin_kb(),
-    )
-    await call.answer()
-
-
-@dp.message(AdminWizard.waiting_pack_modules)
-async def step_admin_pack_modules(message: Message, state: FSMContext) -> None:
-    if not message.from_user or message.from_user.id not in ADMIN_IDS:
-        return
-    modules_val = (message.text or "").strip()
-    if not modules_val:
-        await message.answer("<blockquote>Список модулей не может быть пустым.</blockquote>", parse_mode="HTML")
-        return
-
-    await set_setting(PACK_MODULES_KEY, modules_val)
-    await state.clear()
-    new_modules_html = await get_pack_modules_html()
-    await message.answer(
-        f"✅ <b>МОДУЛИ SCAM PACK ОБНОВЛЕНЫ</b>\n<blockquote>{new_modules_html}</blockquote>",
-        parse_mode="HTML",
-        disable_web_page_preview=True,
         reply_markup=admin_menu_kb(),
     )
 
